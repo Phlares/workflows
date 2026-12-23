@@ -21,13 +21,19 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
 [ ! -e "$dir/published" ] || die "already published: $(cat "$dir/published")"
 cd "$FIX_REPO"
 # Claude can write .git/config. Allow only the keys actions/checkout and
-# claude-code-action set: credential.helper, core.sshCommand, filter.*,
-# url.* and the like can run commands or send the push elsewhere.
-allowed='^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\.origin\.(url|fetch)|branch\..+\.(remote|merge)|user\.(name|email)|gc\.auto|include\.path|includeif\..+\.path)$'
+# claude-code-action set: core.sshCommand, filter.*, url.* and the like can
+# run commands or send the push elsewhere.
+allowed='^(core\.(fsmonitor|hookspath|repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\.origin\.(url|fetch)|branch\..+\.(remote|merge)|user\.(name|email)|gc\.auto|include\.path|includeif\..+\.path|credential\.https://github\.com\.helper)$'
 # No extensions.*: worktreeConfig would load a second file this list skips.
 bad=$(git config --local --includes --name-only --list | grep -viE "$allowed" || true)
 [ -z "$bad" ] || die "refused: unexpected .git/config keys: $(tr '\n' ' ' <<<"$bad")"
-# origin carries the token: it must still point at this repo.
+# A credential helper is a command. Only claude-code-action's own file passes,
+# alone: it sits beside the workspace, where fix-args.sh denies writes.
+helpers=$(git config --local --includes --get-regexp '^credential\.' || true)
+action="credential.https://github.com.helper !'$(dirname "$(dirname "$FIX_REPO")")/_actions/anthropics/claude-code-action/"
+[ -z "$helpers" ] || [[ $helpers =~ ^"$action"[0-9a-f]{40}"/.git-credential-gh-token'"$ ]] ||
+  die "refused: unexpected credential helper: $helpers"
+# The push sends the token to origin: it must still point at this repo.
 url=$(git remote get-url --push origin | sed -E 's#//[^/@]*@#//#; s#\.git$##')
 [ "$url" = "$FIX_REMOTE" ] || die "refused: origin points at $url, not $FIX_REMOTE"
 # fix-reset-config.sh (and claude-code-action on PR events) resets these in
