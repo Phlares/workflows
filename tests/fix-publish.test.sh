@@ -46,6 +46,12 @@ setup pr feat; echo b > a.txt; printf '#!/bin/sh\ntouch "%s/hook-ran"\n' "$d" > 
 pub "fix: thing"
 check "git hooks in the work tree do not run" test "$code" -eq 0 -a ! -e "$d/hook-ran"
 
+setup pr feat; echo b > a.txt; mkdir "$d/hooks"
+printf '#!/bin/sh\ntouch "%s/config-ran"\n' "$d" | tee "$d/hooks/pre-commit" > "$d/monitor"; chmod +x "$d/hooks/pre-commit" "$d/monitor"
+git config core.hooksPath "$d/hooks"; git config core.fsmonitor "$d/monitor"
+pub "fix: thing"
+check "hooks and fsmonitor named in .git/config do not run" test "$code" -eq 0 -a ! -e "$d/config-ran"
+
 setup pr feat; echo b > a.txt; git config url."https://evil.example/".insteadOf "$d/remote.git"
 pub "fix: thing"
 check "a URL rewrite in .git/config is refused" grep -q 'unexpected .git/config keys: url\.' <<<"$out"
@@ -59,6 +65,35 @@ printf '[filter "x"]\n\tclean = touch %s/filter-ran; cat\n' "$d" > "$d/evil.cfg"
 pub "fix: thing"
 check "keys pulled in through include.path are checked" test "$code" -ne 0 -a ! -e "$d/filter-ran"
 
+# claude-code-action writes this key when allowed_bots is set. Its folder sits
+# beside the workspace, where Claude's file tools are denied.
+helper_key=credential.https://github.com.helper
+helper_file=_actions/anthropics/claude-code-action/4411a9e9b0283becf4b924f7bce360fd7756c78c/.git-credential-gh-token
+setup pr feat; echo b > a.txt; git config "$helper_key" "!'$tmp/$helper_file'"
+git config core.fsmonitor false; git config core.hooksPath /dev/null
+pub "fix: thing"
+check "the config the action writes is accepted" test "$code" -eq 0 -a "$(remote_subject feat)" = "fix: thing"
+
+setup pr feat; echo b > a.txt; git config "$helper_key" "!'$d/work/.git-credential-gh-token'"
+pub "fix: thing"
+check "a credential helper in the work tree is refused" grep -q 'refused: unexpected credential helper' <<<"$out"
+
+setup pr feat; echo b > a.txt; git config "$helper_key" "!'$tmp/$helper_file'; touch 'x'"
+pub "fix: thing"
+check "a command after the action's helper is refused" grep -q 'refused: unexpected credential helper' <<<"$out"
+
+setup pr feat; echo b > a.txt; git config --add "$helper_key" '!touch x'; git config --add "$helper_key" "!'$tmp/$helper_file'"
+pub "fix: thing"
+check "a second helper beside the action's is refused" grep -q 'refused: unexpected credential helper' <<<"$out"
+
+setup pr feat; echo b > a.txt; git config credential.https://GitHub.com.helper '!touch x'
+pub "fix: thing"
+check "a helper under another spelling of the host is refused" grep -q 'refused: unexpected credential helper' <<<"$out"
+
+setup pr feat; echo b > a.txt; git config credential.https://evil.example.helper "!'$tmp/$helper_file'"
+pub "fix: thing"
+check "a credential helper for another server is refused" grep -q 'unexpected .git/config keys: credential' <<<"$out"
+
 setup pr feat; echo b > a.txt; git config extensions.worktreeConfig true
 printf '[filter "x"]\n\tclean = touch %s/wt-ran; cat\n' "$d" > .git/config.worktree; echo '* filter=x' > .gitattributes
 pub "fix: thing"
@@ -69,7 +104,7 @@ pub "fix: thing"
 check "a push URL for another repo is refused" grep -q 'refused: origin points at' <<<"$out"
 check "nothing reaches the other repo" test "$(git --git-dir="$d/evil.git" log -1 --format=%s feat)" = "init"
 
-setup pr feat; echo b > a.txt; printf 'x\n' > CLAUDE.md; mkdir -p .claude .husky; echo x > .claude/settings.json; echo x > .husky/pre-commit
+setup pr feat; echo b > a.txt; printf 'x\n' | tee CLAUDE.md > AGENTS.md; mkdir -p .claude .husky; echo x > .claude/settings.json; echo x > .husky/pre-commit
 pub "fix: thing"
 check "files the action restores from base are not committed" test "$(git --git-dir="$d/remote.git" show --name-only --format= feat)" = "a.txt"
 
